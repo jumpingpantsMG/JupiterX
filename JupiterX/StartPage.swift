@@ -5,7 +5,6 @@
 //  Created by Jaiden Kumar on 1/4/26.
 //
 
-
 import SwiftUI
 
 struct StartPage: View {
@@ -30,46 +29,93 @@ struct StartPage: View {
         ]
     }
 
+    private var columns: [GridItem] {
+        #if os(macOS)
+        Array(repeating: GridItem(.flexible(), spacing: 16), count: 4)
+        #else
+        Array(repeating: GridItem(.flexible(), spacing: 16), count: 2)
+        #endif
+    }
+
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
+        ZStack {
+            LinearGradient(
+                colors: [Color.accentColor.opacity(0.14), Color.clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
 
-            Text("JupiterX")
-                .font(.largeTitle.bold())
+            VStack(spacing: 18) {
+                Spacer()
 
-            Text("Start browsing")
-                .foregroundStyle(.secondary)
+                Image(systemName: "globe.americas.fill")
+                    .font(.system(size: 56))
+                    .foregroundStyle(
+                        LinearGradient(
+                            colors: [Color.accentColor, Color.accentColor.opacity(0.6)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
 
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible()),
-                    GridItem(.flexible())
-                ],
-                spacing: 16
-            ) {
-                ForEach(quickLinks) { link in
-                    Button {
-                        onSelectURL(link.url)
-                    } label: {
-                        VStack(spacing: 8) {
-                            Image(systemName: link.icon)
-                                .font(.system(size: 28))
+                Text("JupiterX")
+                    .font(.system(size: 44, weight: .bold, design: .rounded))
 
-                            Text(link.title)
-                                .font(.headline)
+                Text("Start browsing")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(quickLinks) { link in
+                        QuickLinkButton(link: link) {
+                            onSelectURL(link.url)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 70)
-                        .background(.thinMaterial)
-                        .clipShape(RoundedRectangle(cornerRadius: 20))
                     }
-                    .buttonStyle(.plain)
                 }
-            }
-            .padding(.horizontal)
+                .frame(maxWidth: 640)
+                .padding(.horizontal)
+                .padding(.top, 8)
 
-            Spacer()
+                Spacer()
+            }
+            .padding()
         }
-        .padding()
+    }
+}
+
+private struct QuickLinkButton: View {
+    let link: QuickLink
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 10) {
+                Image(systemName: link.icon)
+                    .font(.system(size: 28))
+                    .foregroundStyle(Color.accentColor)
+
+                Text(link.title)
+                    .font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 90)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(
+                        hovering ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.08),
+                        lineWidth: 1
+                    )
+            )
+            .scaleEffect(hovering ? 1.03 : 1)
+            .shadow(color: .black.opacity(hovering ? 0.15 : 0.05), radius: hovering ? 10 : 4, y: 2)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .help(link.url)
     }
 }
 

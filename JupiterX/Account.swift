@@ -77,13 +77,14 @@ struct AccountView: View {
                 }
             }
             .navigationTitle("Account")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { dismiss() }
                 }
             }
         }
+        .macSheetFrame()
         .onAppear {
             // Load current account info
             username = manager.account.username

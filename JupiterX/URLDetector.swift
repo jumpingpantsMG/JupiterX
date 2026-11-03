@@ -22,7 +22,6 @@ struct URLDetector {
         if let slashIndex = hostCandidate.firstIndex(of: "/") {
             hostCandidate = String(hostCandidate[..<slashIndex])
         }
-        let lower = hostCandidate.lowercased()
 
         return "https://"
     }

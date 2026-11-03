@@ -20,6 +20,9 @@ struct ContentView: View {
 
     let config: Config
 
+    /// Only the visible tab reacts to menu commands / keyboard shortcuts.
+    var isActive: Bool = true
+
     @State private var url: URL?
     @State private var isReachable = false
     @State private var isRefreshing = false
@@ -30,100 +33,76 @@ struct ContentView: View {
     @State private var retries = 0
     @State private var isEditing = false
     @State private var isResolving = false
+    @FocusState private var addressFocused: Bool
 
     var body: some View {
-        NavigationStack {
-            VStack {
-                HStack {
-                    Button {
-                        Task {
-                            await Refresh()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    TextField(text: $urlString) {
-                        Text("\(Image(systemName: "magnifyingglass")) Type a url")
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    .padding()
-                    .submitLabel(.go)
-                    .autocorrectionDisabled()
-                    .autocapitalization(.none)
-                    .keyboardType(.URL)
-                    .onSubmit {
-                        Task {
-                            isEditing = false
-                            await checkAvailability()
-                        }
-                    }
-                    if !urlString.isEmpty {
-                        Button {
-                            urlString = ""
-                            isEditing = true
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.gray)
-                        }
-                    }
-                }
-                .padding(.horizontal)
+        VStack(spacing: 0) {
+            addressBar
 
-                // Show linear progress view below the URL text field when loading
-                if store.progress < 1.0 {
-                    ProgressView(value: store.progress)
-                        .progressViewStyle(.linear)
-                        .padding(.horizontal)
-                }
+            Divider()
 
-                if isReachable && !StartPageVisible {
-                    BrowserWebView(
-                        url: Binding<URL>(
-                            get: { url ?? URL(string: "about:blank")! },
-                            set: { url = $0 }
-                        ),
-                        urlString: $urlString,
-                        store: store,
-                        htmlTitle: $htmlTitle,
-                        faviconURL: $faviconURL,
-                        config: config
-                    )
-                    .ignoresSafeArea(edges: .bottom)
-                } else if StartPageVisible {
-                    StartPage { selectedURL in
-                        urlString = selectedURL
-                        Task { await checkAvailability() }
-                    }
-                } else {
-                    ContentUnavailableView("Enter a valid URL", systemImage: "link")
-                }
-            }
-            .ignoresSafeArea(edges: .bottom)
-            .task {
-                await checkAvailability()
-            }
-            .popup(isPresented: Binding<Bool>(
-                get: { !isWebsiteSafeAndSecure },
-                set: { newValue in isWebsiteSafeAndSecure = !newValue }
-            )) {
-                Popup(
-                    isPresented: Binding<Bool>(
-                        get: { !isWebsiteSafeAndSecure },
-                        set: { newValue in isWebsiteSafeAndSecure = !newValue }
+            if isReachable && !StartPageVisible {
+                BrowserWebView(
+                    url: Binding<URL>(
+                        get: { url ?? URL(string: "about:blank")! },
+                        set: { url = $0 }
                     ),
-                    title: "Connection Safety",
-                    message: "This site \(UnsafnessLevel > 2 ? "is" : "may be") unsafe (level: \(UnsafnessLevel)).",
-                    systemImage: "exclamationmark.triangle",
-                    primaryButtonTitle: UnsafnessLevel > 2 ? "Ignore" : "OK",
-                    primaryButtonRole: .none,
-                    accentColor: UnsafnessLevel > 2 ? .red : .orange,
-                    placement: .center,
-                    primaryButtonAction: { },
-                    secondaryButtonTitle: "Dismiss",
-                    secondaryButtonRole: .cancel,
-                    secondaryButtonAction: { }
+                    urlString: $urlString,
+                    store: store,
+                    htmlTitle: $htmlTitle,
+                    faviconURL: $faviconURL,
+                    config: config
                 )
+                .ignoresSafeArea(edges: .bottom)
+            } else if StartPageVisible {
+                StartPage { selectedURL in
+                    urlString = selectedURL
+                    Task { await checkAvailability() }
+                }
+            } else {
+                ContentUnavailableView("Enter a valid URL", systemImage: "link")
             }
+        }
+        .task {
+            await checkAvailability()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .browserReload)) { _ in
+            guard isActive else { return }
+            Task { await Refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .browserBack)) { _ in
+            guard isActive else { return }
+            store.webView?.goBack()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .browserForward)) { _ in
+            guard isActive else { return }
+            store.webView?.goForward()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .browserFocusAddress)) { _ in
+            guard isActive else { return }
+            addressFocused = true
+        }
+        .popup(isPresented: Binding<Bool>(
+            get: { !isWebsiteSafeAndSecure },
+            set: { newValue in isWebsiteSafeAndSecure = !newValue }
+        )) {
+            Popup(
+                isPresented: Binding<Bool>(
+                    get: { !isWebsiteSafeAndSecure },
+                    set: { newValue in isWebsiteSafeAndSecure = !newValue }
+                ),
+                title: "Connection Safety",
+                message: "This site \(UnsafnessLevel > 2 ? "is" : "may be") unsafe (level: \(UnsafnessLevel)).",
+                systemImage: "exclamationmark.triangle",
+                primaryButtonTitle: UnsafnessLevel > 2 ? "Ignore" : "OK",
+                primaryButtonRole: .none,
+                accentColor: UnsafnessLevel > 2 ? .red : .orange,
+                placement: .center,
+                primaryButtonAction: { },
+                secondaryButtonTitle: "Dismiss",
+                secondaryButtonRole: .cancel,
+                secondaryButtonAction: { }
+            )
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
             if store.isScrolled {
@@ -141,11 +120,95 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Address bar
+
+    private var addressIcon: String {
+        if StartPageVisible || !isReachable { return "magnifyingglass" }
+        if urlString.hasPrefix("https://") { return "lock.fill" }
+        if urlString.hasPrefix("http://") { return "lock.open" }
+        return "magnifyingglass"
+    }
+
+    private var addressBar: some View {
+        HStack(spacing: 6) {
+            ToolbarIconButton(symbol: "chevron.left", help: "Back (⌘[)", enabled: store.canGoBack) {
+                store.webView?.goBack()
+            }
+            ToolbarIconButton(symbol: "chevron.right", help: "Forward (⌘])", enabled: store.canGoForward) {
+                store.webView?.goForward()
+            }
+            ToolbarIconButton(symbol: "arrow.clockwise", help: "Reload (⌘R)") {
+                Task { await Refresh() }
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: addressIcon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+
+                TextField("Search or enter website name", text: $urlString)
+                    .textFieldStyle(.plain)
+                    .focused($addressFocused)
+                    .submitLabel(.go)
+                    .autocorrectionDisabled()
+                    .urlFieldBehavior()
+                    .onSubmit {
+                        Task {
+                            isEditing = false
+                            await checkAvailability()
+                        }
+                    }
+
+                if !urlString.isEmpty {
+                    Button {
+                        urlString = ""
+                        isEditing = true
+                        addressFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        addressFocused ? Color.accentColor.opacity(0.7) : Color.primary.opacity(0.08),
+                        lineWidth: addressFocused ? 2 : 1
+                    )
+            )
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            if store.progress < 1.0 {
+                ProgressView(value: store.progress)
+                    .progressViewStyle(.linear)
+                    .frame(height: 2)
+            }
+        }
+    }
+
+    // MARK: - Logic
+
     @MainActor func Refresh() async {
         guard !isRefreshing else { return } // prevent double-tap
         isRefreshing = true
-        await checkAvailability()
-        isRefreshing = false
+        defer { isRefreshing = false }
+
+        if isReachable, !StartPageVisible, let webView = store.webView {
+            webView.reload()
+        } else {
+            await checkAvailability()
+        }
     }
 
     @MainActor func checkAvailability() async {
@@ -204,6 +267,35 @@ struct ContentView: View {
     }
 }
 
+// MARK: - Toolbar icon button with hover highlight
+
+private struct ToolbarIconButton: View {
+    let symbol: String
+    let help: String
+    var enabled: Bool = true
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(hovering && enabled ? 0.10 : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.4))
+        .disabled(!enabled)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
 #Preview {
     ContentView(
         urlString: .constant("StartPage://"),
@@ -213,11 +305,12 @@ struct ContentView: View {
     )
 }
 
-// MARK: - BrowserWebView
+// MARK: - BrowserWebView (iOS + macOS)
 
-/// UIViewRepresentable wrapper around WKWebView. The Coordinator acts as
-/// WKNavigationDelegate to keep the address bar, title and icon in sync after navigation.
-struct BrowserWebView: UIViewRepresentable {
+/// Wrapper around WKWebView for both UIKit and AppKit. The Coordinator is the
+/// navigation delegate (title, icon, address bar sync) and receives scroll
+/// messages from the page.
+struct BrowserWebView: PlatformRepresentable {
     @Binding var url: URL
     @Binding var urlString: String
     @ObservedObject var store: WebViewStore
@@ -225,8 +318,33 @@ struct BrowserWebView: UIViewRepresentable {
     @Binding var faviconURL: URL?
     let config: Config
 
-    func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
+    // MARK: Shared logic
+
+    private func makeWebView(context: Context) -> WKWebView {
+        let userContent = WKUserContentController()
+        let scrollScript = WKUserScript(
+            source: """
+            (function() {
+              var last = false;
+              window.addEventListener('scroll', function() {
+                var s = window.scrollY > 0;
+                if (s !== last) {
+                  last = s;
+                  window.webkit.messageHandlers.scroll.postMessage(s);
+                }
+              }, { passive: true });
+            })();
+            """,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        userContent.addUserScript(scrollScript)
+        userContent.add(context.coordinator, name: "scroll")
+
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController = userContent
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         store.webView = webView
         context.coordinator.lastLoaded = url
@@ -234,23 +352,46 @@ struct BrowserWebView: UIViewRepresentable {
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
+    private func updateWebView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
-        uiView.allowsBackForwardNavigationGestures = config.navActions
-        uiView.allowsLinkPreview = config.linkPreviews
+        webView.allowsBackForwardNavigationGestures = config.navActions
+        webView.allowsLinkPreview = config.linkPreviews
         // Only load when the address bar changed, not after link taps
         if context.coordinator.lastLoaded != url {
             context.coordinator.lastLoaded = url
-            uiView.load(URLRequest(url: url))
+            webView.load(URLRequest(url: url))
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    class Coordinator: NSObject, WKNavigationDelegate {
+    // MARK: Platform entry points
+
+    #if os(macOS)
+    func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
+    func updateNSView(_ nsView: WKWebView, context: Context) { updateWebView(nsView, context: context) }
+    #else
+    func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
+    func updateUIView(_ uiView: WKWebView, context: Context) { updateWebView(uiView, context: context) }
+    #endif
+
+    // MARK: Coordinator
+
+    class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var parent: BrowserWebView
         var lastLoaded: URL?
         init(_ parent: BrowserWebView) { self.parent = parent }
+
+        func userContentController(_ userContentController: WKUserContentController,
+                                   didReceive message: WKScriptMessage) {
+            if message.name == "scroll", let scrolled = message.body as? Bool {
+                parent.store.isScrolled = scrolled
+            }
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            parent.store.isScrolled = false
+        }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             if let current = webView.url {
@@ -284,9 +425,9 @@ struct BrowserWebView: UIViewRepresentable {
     }
 }
 
-// Scroll WKWebView to top via the store's reference
+// Scroll the page to the top (JS works on iOS and macOS)
 extension WebViewStore {
     func scrollToTop() {
-        webView?.scrollView.setContentOffset(.zero, animated: true)
+        webView?.evaluateJavaScript("window.scrollTo({ top: 0, behavior: 'smooth' });")
     }
 }

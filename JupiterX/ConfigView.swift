@@ -94,7 +94,7 @@ struct ConfigView: View {
                             }
                             HStack {
                                 TextField("Add domain e.g. example.com", text: $newBlacklistEntry)
-                                    .textInputAutocapitalization(.never)
+                                    .noAutocapitalization()
                                     .autocorrectionDisabled()
                                 Button("Add") {
                                     let trimmed = newBlacklistEntry.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,8 +109,10 @@ struct ConfigView: View {
                     }
                 }
             }
+            .macSheetFrame()
+            .formStyle(.grouped)
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", systemImage: "xmark") { dismiss() }

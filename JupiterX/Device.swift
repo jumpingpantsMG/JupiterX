@@ -4,7 +4,7 @@
 //
 //  Created by Jaiden Kumar on 1/5/26.
 //
-
+#if canImport(UIKit)
 
 import Foundation
 import UIKit
@@ -105,3 +105,5 @@ final class Device {
         return UIDevice.current.batteryState
     }
 }
+
+#endif
