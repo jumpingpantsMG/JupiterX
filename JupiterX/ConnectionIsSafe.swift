@@ -5,12 +5,11 @@
 //  Created by Jaiden Kumar on 1/4/26.
 //
 
-
 import Foundation
 import Security
 
 struct ConnectionIsSafe {
-    
+
     /// Checks if a URL is safe to connect to
     /// - Parameters:
     ///   - url: The URL to check
@@ -25,35 +24,33 @@ struct ConnectionIsSafe {
         // 4: Network response not HTTP or unacceptable status code
         // 5: Network error / no response
         // 6: TLS verification failure (advancedDataProtection)
-        var maxUnsafeness = 0
 
-        // 1️⃣ Basic validation: scheme must be https
+        // 1) Basic validation: scheme must be https
         guard let scheme = url.scheme?.lowercased(), scheme == "https" else {
-            maxUnsafeness = max(maxUnsafeness, 1)
-            return (false, maxUnsafeness)
+            return (false, 1)
         }
 
-        // 1b️⃣ Basic structure: must have host
+        // 1b) Basic structure: must have host
         guard let host = url.host?.lowercased(), !host.isEmpty else {
-            maxUnsafeness = max(maxUnsafeness, 2)
-            return (false, maxUnsafeness)
+            return (false, 2)
         }
 
-        // 2️⃣ Advanced Data Protection - blacklist / whitelist
-        if advancedDataProtection {
-            let unsafeDomains = Config.load().websiteBlacklist.map { $0.lowercased() }
-            if unsafeDomains.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
-                maxUnsafeness = max(maxUnsafeness, 3)
-                return (false, maxUnsafeness)
-            }
+        // 2) Advanced Data Protection: blocklist (matches subdomains too)
+        if advancedDataProtection,
+           BlockList.isBlocked(host: host, domains: Config.load().websiteBlacklist) {
+            return (false, 3)
         }
 
-        // 3️⃣ Attempt a network request: try HEAD first, then fallback to GET
+        // 3) Try HEAD first, then fall back to a lightweight GET.
+        //    Ephemeral session: these probes never touch your cookies or cache.
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+
         func performRequest(method: String) async throws -> HTTPURLResponse {
             var request = URLRequest(url: url)
             request.httpMethod = method
             request.timeoutInterval = 5.0
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await session.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw URLError(.badServerResponse)
             }
@@ -62,51 +59,79 @@ struct ConnectionIsSafe {
 
         var httpResponse: HTTPURLResponse
         do {
-            // Try HEAD first (fast)
             httpResponse = try await performRequest(method: "HEAD")
         } catch {
-            // Some servers/CDNs reject HEAD; try a lightweight GET
             do {
                 httpResponse = try await performRequest(method: "GET")
             } catch {
-                maxUnsafeness = max(maxUnsafeness, 5)
-                return (false, maxUnsafeness)
+                return (false, 5)
             }
         }
 
-        // 4️⃣ Check acceptable status codes (2xx or 3xx)
+        // 4) Acceptable status codes (2xx or 3xx)
         guard (200..<400).contains(httpResponse.statusCode) else {
-            maxUnsafeness = max(maxUnsafeness, 4)
-            return (false, maxUnsafeness)
+            return (false, 4)
         }
 
-        // 5️⃣ Optional: TLS certificate verification
+        // 5) Real TLS certificate verification
         if advancedDataProtection {
             let validTLS = await verifyTLS(url: url)
             if !validTLS {
-                maxUnsafeness = max(maxUnsafeness, 6)
-                return (false, maxUnsafeness)
+                return (false, 6)
             }
         }
 
-        // ✅ All checks passed
-        return (true, maxUnsafeness)
+        return (true, 0)
     }
-    
-    /// Verifies basic TLS information
+
+    /// Opens a connection and evaluates the server's certificate chain with the
+    /// system trust store (expiry, hostname, chain of trust, revocation policy).
     private static func verifyTLS(url: URL) async -> Bool {
-        // Simple placeholder: checks if URLSession can reach HTTPS without error
-        // For real pinning / cert checks, you'd need SecTrust APIs
+        let evaluator = TrustEvaluator()
+        let session = URLSession(configuration: .ephemeral, delegate: evaluator, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
         request.timeoutInterval = 5.0
-        
-        do {
-            _ = try await URLSession.shared.data(for: request)
-            return true
-        } catch {
-            return false
-        }
+
+        // The request may fail for other reasons; only the trust decision matters here.
+        _ = try? await session.data(for: request)
+        return evaluator.trustResult == true
     }
 }
 
+/// URLSession delegate that evaluates the server trust itself and records the verdict.
+private nonisolated final class TrustEvaluator: NSObject, URLSessionDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Bool?
+
+    var trustResult: Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        return result
+    }
+
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+
+        var error: CFError?
+        let trusted = SecTrustEvaluateWithError(trust, &error)
+
+        lock.lock()
+        result = trusted
+        lock.unlock()
+
+        if trusted {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+}

@@ -10,6 +10,8 @@ import SwiftUI
 struct StartPage: View {
     var onSelectURL: (String) -> Void
 
+    @Environment(\.browsingSession) private var session
+
     private let quickLinks: [QuickLink]
 
     init(onSelectURL: @escaping (String) -> Void) {
@@ -29,12 +31,15 @@ struct StartPage: View {
         ]
     }
 
-    private var columns: [GridItem] {
+    private var rows: [[QuickLink]] {
         #if os(macOS)
-        Array(repeating: GridItem(.flexible(), spacing: 16), count: 4)
+        let perRow = 4
         #else
-        Array(repeating: GridItem(.flexible(), spacing: 16), count: 2)
+        let perRow = 2
         #endif
+        return stride(from: 0, to: quickLinks.count, by: perRow).map {
+            Array(quickLinks[$0..<min($0 + perRow, quickLinks.count)])
+        }
     }
 
     var body: some View {
@@ -49,7 +54,7 @@ struct StartPage: View {
             VStack(spacing: 18) {
                 Spacer()
 
-                Image(systemName: "globe.americas.fill")
+                Image(systemName: session.isPrivate ? "eyeglasses" : "globe.americas.fill")
                     .font(.system(size: 56))
                     .foregroundStyle(
                         LinearGradient(
@@ -59,17 +64,27 @@ struct StartPage: View {
                         )
                     )
 
-                Text("JupiterX")
+                Text(session.isPrivate ? "Private Browsing" : "JupiterX")
                     .font(.system(size: 44, weight: .bold, design: .rounded))
 
-                Text("Start browsing")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
+                if session.isPrivate {
+                    Text("This window won't save your history, cookies or site data. Closing it erases everything.")
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: 420)
+                } else {
+                    Text("Start browsing")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
 
-                LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(quickLinks) { link in
-                        QuickLinkButton(link: link) {
-                            onSelectURL(link.url)
+                Grid(horizontalSpacing: 16, verticalSpacing: 16) {
+                    ForEach(rows.indices, id: \.self) { r in
+                        GridRow {
+                            ForEach(rows[r]) { link in
+                                QuickLinkButton(link: link) { onSelectURL(link.url) }
+                            }
                         }
                     }
                 }
@@ -120,10 +135,10 @@ private struct QuickLinkButton: View {
 }
 
 struct QuickLink: Identifiable {
-    let id = UUID()
     let title: String
     let icon: String
     let url: String
+    var id: String { url }
 }
 
 #Preview {

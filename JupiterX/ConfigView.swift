@@ -15,6 +15,7 @@ struct ConfigView: View {
     @State private var draft = Config()
     @State private var selectedTab: SettingsTab = .general
     @State private var newBlacklistEntry: String = ""
+    @State private var showClearData = false
     
     enum SettingsTab: String, CaseIterable, Identifiable {
         case general = "General"
@@ -97,15 +98,18 @@ struct ConfigView: View {
                                     .noAutocapitalization()
                                     .autocorrectionDisabled()
                                 Button("Add") {
-                                    let trimmed = newBlacklistEntry.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmed.isEmpty, !draft.websiteBlacklist.contains(trimmed) {
-                                        draft.websiteBlacklist.append(trimmed)
+                                    if let domain = BlockList.normalize(newBlacklistEntry),
+                                       !draft.websiteBlacklist.contains(domain) {
+                                        draft.websiteBlacklist.append(domain)
                                         newBlacklistEntry = ""
                                     }
                                 }
-                                .disabled(newBlacklistEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .disabled(BlockList.normalize(newBlacklistEntry) == nil)
                             }
                         }
+                    }
+                    Section("Browsing Data") {
+                        Button("Clear Browsing Data…", role: .destructive) { showClearData = true }
                     }
                 }
             }
@@ -134,6 +138,7 @@ struct ConfigView: View {
             .sheet(isPresented: $showAccountSheet) {
                 AccountView(manager: accountManager)
             }
+            .sheet(isPresented: $showClearData) { ClearBrowsingDataView() }
         }
     
     }
