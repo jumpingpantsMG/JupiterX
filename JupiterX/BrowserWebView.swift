@@ -12,6 +12,8 @@ import WebKit
 import Security
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 
 struct BrowserWebView: PlatformRepresentable {
@@ -23,6 +25,7 @@ struct BrowserWebView: PlatformRepresentable {
     let config: Config
     /// Normal or private session (decides the data store and whether history is recorded).
     let session: BrowsingSession
+    /// False while this tab is in the background, so WebKit can stop rendering it.
     var isVisible: Bool = true
     /// Called when a page asks for a new tab (target="_blank", window.open, ⌘-click).
     let onOpenInNewTab: (URL) -> Void
@@ -56,7 +59,11 @@ struct BrowserWebView: PlatformRepresentable {
         // Private windows get a non-persistent store: nothing is written to disk.
         configuration.websiteDataStore = session.dataStore
 
+        #if os(macOS)
+        let webView = JXWebView(frame: .zero, configuration: configuration)
+        #else
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.pageZoom = CGFloat(store.zoom)
@@ -70,6 +77,7 @@ struct BrowserWebView: PlatformRepresentable {
     private func updateWebView(_ webView: WKWebView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.applyBlocking(config: config)
+        // A hidden web view lets WebKit pause rendering for background tabs.
         webView.isHidden = !isVisible
         webView.allowsBackForwardNavigationGestures = config.navActions
         webView.allowsLinkPreview = config.linkPreviews
@@ -256,11 +264,12 @@ struct BrowserWebView: PlatformRepresentable {
         }
 
         /// Reads the certificate WebKit negotiated for the current https page.
+        /// WebKit already refuses pages with bad certificates, so this never re-evaluates
+        /// trust (that call can block the main thread on network revocation checks).
         private func tlsInfo(for webView: WKWebView) -> TLSInfo? {
             guard webView.url?.scheme?.lowercased() == "https",
                   let trust = webView.serverTrust else { return nil }
 
-            // WebKit already rejected the page if the certificate was bad, so no re-evaluation needed.
             let chain = (SecTrustCopyCertificateChain(trust) as? [SecCertificate]) ?? []
 
             func summary(_ certificate: SecCertificate?) -> String? {
@@ -437,6 +446,32 @@ struct BrowserWebView: PlatformRepresentable {
             }
         }
 
+        // MARK: WKUIDelegate: link context menu (iOS / iPadOS)
+
+        #if os(iOS)
+        func webView(_ webView: WKWebView,
+                     contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo,
+                     completionHandler: @escaping (UIContextMenuConfiguration?) -> Void) {
+            guard let url = elementInfo.linkURL,
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+                completionHandler(nil)
+                return
+            }
+            let configuration = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] suggested in
+                let openInNewTab = UIAction(
+                    title: "Open in New Tab",
+                    image: UIImage(systemName: "plus.square.on.square")
+                ) { _ in
+                    self?.parent.onOpenInNewTab(url)
+                }
+                var children: [UIMenuElement] = [openInNewTab]
+                children.append(contentsOf: suggested)
+                return UIMenu(children: children)
+            }
+            completionHandler(configuration)
+        }
+        #endif
+
         // MARK: WKUIDelegate: file upload (macOS only; iOS handles <input type=file> itself)
 
         #if os(macOS)
@@ -455,3 +490,23 @@ struct BrowserWebView: PlatformRepresentable {
         #endif
     }
 }
+
+#if os(macOS)
+/// WKWebView that relabels the "Open ... in New Window" context-menu items as tabs.
+/// Choosing them still goes through createWebViewWith, which opens a tab.
+final class JXWebView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        for item in menu.items {
+            switch item.identifier?.rawValue {
+            case "WKMenuItemIdentifierOpenLinkInNewWindow":
+                item.title = "Open Link in New Tab"
+            case "WKMenuItemIdentifierOpenImageInNewWindow":
+                item.title = "Open Image in New Tab"
+            default:
+                break
+            }
+        }
+    }
+}
+#endif

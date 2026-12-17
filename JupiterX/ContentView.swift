@@ -25,7 +25,8 @@ struct ContentView: View {
 
     /// Only the visible tab in the key window reacts to menu commands / keyboard shortcuts.
     var isActive: Bool = true
-    
+
+    /// False while this tab is in the background, so WebKit can stop rendering it.
     var isVisible: Bool = true
 
     /// Called when a page wants to open a link in a new tab.
@@ -53,7 +54,6 @@ struct ContentView: View {
     // Address bar suggestions
     @State private var showSuggestions = false
     @State private var selectedSuggestion: Int?
-    
 
     /// Left inset so the suggestion list lines up under the address pill.
     private let suggestionLeading: CGFloat = 118

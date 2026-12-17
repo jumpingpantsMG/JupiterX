@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BrowserTab: Identifiable, Hashable, Codable {
     let id: UUID
@@ -13,23 +14,44 @@ struct BrowserTab: Identifiable, Hashable, Codable {
     var urlString: String = "StartPage://"
     var htmlTitle: String? = nil
     var faviconURL: URL? = nil
+    var isPinned: Bool = false
 
-    init(id: UUID = UUID(), title: String, urlString: String = "StartPage://", htmlTitle: String? = nil) {
+    init(id: UUID = UUID(),
+         title: String,
+         urlString: String = "StartPage://",
+         htmlTitle: String? = nil,
+         isPinned: Bool = false) {
         self.id = id
         self.title = title
         self.urlString = urlString
         self.htmlTitle = htmlTitle
+        self.isPinned = isPinned
+    }
+
+    // Custom decoding so sessions saved before pinned tabs existed still load.
+    enum CodingKeys: String, CodingKey {
+        case id, title, urlString, htmlTitle, faviconURL, isPinned
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "New Tab"
+        urlString = try c.decodeIfPresent(String.self, forKey: .urlString) ?? "StartPage://"
+        htmlTitle = try c.decodeIfPresent(String.self, forKey: .htmlTitle)
+        faviconURL = try c.decodeIfPresent(URL.self, forKey: .faviconURL)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 }
 
 extension BrowserTab {
+    /// The start page URL gets lowercased once it's resolved, so compare case-insensitively.
+    var isStartPage: Bool { urlString.lowercased() == "startpage://" }
+
     var displayTitle: String {
         if let t = htmlTitle, !t.isEmpty { return t }
         return isStartPage ? "New Tab" : urlString
     }
-}
-extension BrowserTab {
-    var isStartPage: Bool { urlString.lowercased() == "startpage://" }
 }
 
 // MARK: - Session persistence
@@ -41,6 +63,11 @@ struct TabSession: Codable {
 
     private static let key = "TabSession"
 
+    /// Pinned tabs always come first, otherwise the order is kept.
+    static func pinnedFirst(_ tabs: [BrowserTab]) -> [BrowserTab] {
+        tabs.filter(\.isPinned) + tabs.filter { !$0.isPinned }
+    }
+
     static func fresh() -> TabSession {
         let first = BrowserTab(title: "New Tab")
         return TabSession(tabs: [first], selectedID: first.id)
@@ -48,8 +75,9 @@ struct TabSession: Codable {
 
     static func load() -> TabSession {
         if let data = UserDefaults.standard.data(forKey: key),
-           let session = try? JSONDecoder().decode(TabSession.self, from: data),
+           var session = try? JSONDecoder().decode(TabSession.self, from: data),
            !session.tabs.isEmpty {
+            session.tabs = pinnedFirst(session.tabs)
             return session
         }
         return fresh()
@@ -68,6 +96,41 @@ private struct ClosedTab {
     let index: Int
 }
 
+// MARK: - Drag to reorder
+
+/// Reorders tabs live while one is dragged over another. Dragging across the pinned
+/// divider pins or unpins the tab.
+private struct TabDropDelegate: DropDelegate {
+    let targetID: UUID
+    @Binding var tabs: [BrowserTab]
+    @Binding var draggedID: UUID?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        draggedID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard let draggedID, draggedID != targetID,
+              let from = tabs.firstIndex(where: { $0.id == draggedID }),
+              let to = tabs.firstIndex(where: { $0.id == targetID }) else { return }
+
+        withAnimation(.snappy(duration: 0.2)) {
+            tabs[from].isPinned = tabs[to].isPinned
+            tabs.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        tabs = TabSession.pinnedFirst(tabs)
+        draggedID = nil
+        return true
+    }
+}
+
 // MARK: - TabHandler
 
 struct TabHandler: View {
@@ -80,6 +143,7 @@ struct TabHandler: View {
     /// Tabs whose web view has been created. Restored tabs only load when first selected.
     @State private var loadedTabIDs: Set<UUID>
     @State private var closedTabs: [ClosedTab] = []
+    @State private var draggedTabID: UUID?
     @State private var browsingSession: BrowsingSession
     @State private var config = Config.load()
     @State private var showSettings = false
@@ -160,15 +224,11 @@ struct TabHandler: View {
     private var rootContainer: some View {
         #if os(macOS)
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            Group {
-                if columnVisibility != .detailOnly {
-                    Sidebar(
-                        section: $librarySection,
-                        onOpen: { url in navigateCurrentTab(to: url) },
-                        onOpenInNewTab: { url in addTab(opening: url) }
-                    )
-                }
-            }
+            Sidebar(
+                section: $librarySection,
+                onOpen: { url in navigateCurrentTab(to: url) },
+                onOpenInNewTab: { url in addTab(opening: url) }
+            )
             .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
         } detail: {
             browserArea
@@ -238,6 +298,10 @@ struct TabHandler: View {
             }
             #endif
             ToolbarItemGroup(placement: .primaryAction) {
+                if let url = shareURL {
+                    ShareLink(item: url, subject: Text(selectedTab?.displayTitle ?? ""))
+                        .help("Share this page")
+                }
                 #if os(macOS)
                 if !isPrivate {
                     Button("New Private Window", systemImage: "eyeglasses") {
@@ -258,6 +322,10 @@ struct TabHandler: View {
 
     // MARK: - Tab strip
 
+    private var lastPinnedID: UUID? {
+        tabs.last(where: \.isPinned)?.id
+    }
+
     private var tabStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
@@ -266,14 +334,12 @@ struct TabHandler: View {
                 }
 
                 ForEach(tabs) { tab in
-                    TabChip(
-                        title: tab.displayTitle,
-                        // Remote favicons are cached on disk, so private windows skip them.
-                        faviconURL: (isPrivate || tab.isStartPage) ? nil : tab.faviconURL,
-                        isActive: tab.id == selectedTab?.id,
-                        onClose: { close(tab) }
-                    )
-                    .onTapGesture { selectedTabID = tab.id }
+                    tabChip(for: tab)
+
+                    // Divider between pinned and regular tabs
+                    if tab.id == lastPinnedID, tabs.contains(where: { !$0.isPinned }) {
+                        Divider().frame(height: 18)
+                    }
                 }
 
                 PlusButton { addTab() }
@@ -282,6 +348,68 @@ struct TabHandler: View {
             .padding(.vertical, 6)
         }
         .background(.ultraThinMaterial)
+    }
+
+    private func tabChip(for tab: BrowserTab) -> some View {
+        TabChip(
+            title: tab.displayTitle,
+            // Remote favicons are cached on disk, so private windows skip them.
+            faviconURL: (isPrivate || tab.isStartPage) ? nil : tab.faviconURL,
+            isActive: tab.id == selectedTab?.id,
+            isPinned: tab.isPinned,
+            onClose: { close(tab) }
+        )
+        .onTapGesture { selectedTabID = tab.id }
+        .onDrag {
+            draggedTabID = tab.id
+            return dragProvider(for: tab)
+        }
+        .onDrop(
+            of: [.url, .plainText],
+            delegate: TabDropDelegate(targetID: tab.id, tabs: $tabs, draggedID: $draggedTabID)
+        )
+        .contextMenu { tabMenu(for: tab) }
+    }
+
+    /// Dragging a tab out of the window drops its URL (or its title for a blank tab).
+    private func dragProvider(for tab: BrowserTab) -> NSItemProvider {
+        if !tab.isStartPage, let url = URL(string: tab.urlString) {
+            return NSItemProvider(object: url as NSURL)
+        }
+        return NSItemProvider(object: tab.displayTitle as NSString)
+    }
+
+    @ViewBuilder
+    private func tabMenu(for tab: BrowserTab) -> some View {
+        Button(tab.isPinned ? "Unpin Tab" : "Pin Tab",
+               systemImage: tab.isPinned ? "pin.slash" : "pin") {
+            togglePin(tab)
+        }
+        Button("Duplicate Tab", systemImage: "plus.square.on.square") {
+            duplicate(tab)
+        }
+
+        if !tab.isStartPage, let url = URL(string: tab.urlString) {
+            Divider()
+            Button("Copy Link", systemImage: "link") {
+                copyToPasteboard(tab.urlString)
+            }
+            ShareLink(item: url)
+        }
+
+        Divider()
+        Button("Close Tab", systemImage: "xmark") { close(tab) }
+        Button("Close Other Tabs") { closeOthers(except: tab) }
+            .disabled(!tabs.contains { $0.id != tab.id && !$0.isPinned })
+        Button("Close Tabs to the Right") { closeToTheRight(of: tab) }
+            .disabled(!hasUnpinnedTabsToTheRight(of: tab))
+    }
+
+    private var shareURL: URL? {
+        guard let tab = selectedTab, !tab.isStartPage,
+              let url = URL(string: tab.urlString),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
     }
 
     /// Navigation title logic:
@@ -328,6 +456,46 @@ struct TabHandler: View {
         selectedTabID = tabs[next].id
     }
 
+    private func togglePin(_ tab: BrowserTab) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        withAnimation(.snappy(duration: 0.2)) {
+            var moved = tabs.remove(at: idx)
+            moved.isPinned.toggle()
+            // Pinning goes to the end of the pinned group; unpinning to the start of the rest.
+            tabs.insert(moved, at: tabs.filter(\.isPinned).count)
+        }
+    }
+
+    private func duplicate(_ tab: BrowserTab) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        var copy = BrowserTab(title: tab.title, urlString: tab.urlString, htmlTitle: tab.htmlTitle)
+        copy.faviconURL = tab.faviconURL
+        let insertAt = tab.isPinned ? tabs.filter(\.isPinned).count : idx + 1
+        tabs.insert(copy, at: insertAt)
+        selectedTabID = copy.id
+    }
+
+    private func closeOthers(except tab: BrowserTab) {
+        // Pinned tabs stay put.
+        for other in tabs where other.id != tab.id && !other.isPinned {
+            close(other)
+        }
+        selectedTabID = tab.id
+    }
+
+    private func hasUnpinnedTabsToTheRight(of tab: BrowserTab) -> Bool {
+        guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return false }
+        return tabs[(idx + 1)...].contains { !$0.isPinned }
+    }
+
+    private func closeToTheRight(of tab: BrowserTab) {
+        guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        for other in Array(tabs[(idx + 1)...]) where !other.isPinned {
+            close(other)
+        }
+        selectedTabID = tab.id
+    }
+
     private func close(_ tab: BrowserTab) {
         guard let idx = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         let closingIsSelected = (tab.id == selectedTabID)
@@ -358,6 +526,7 @@ struct TabHandler: View {
             tabs.removeAll()
         }
         tabs.insert(closed.tab, at: min(closed.index, tabs.count))
+        tabs = TabSession.pinnedFirst(tabs)
         selectedTabID = closed.tab.id
     }
 
@@ -443,6 +612,7 @@ private struct TabChip: View {
     let title: String
     let faviconURL: URL?
     let isActive: Bool
+    let isPinned: Bool
     let onClose: () -> Void
 
     @State private var hovering = false
@@ -472,44 +642,51 @@ private struct TabChip: View {
         #endif
     }
 
+    private var favicon: some View {
+        Group {
+            if let faviconURL {
+                AsyncImage(url: faviconURL) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                    } else {
+                        Image(systemName: "globe").foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Image(systemName: "globe").foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .clipShape(RoundedRectangle(cornerRadius: 3))
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            Group {
-                if let faviconURL {
-                    AsyncImage(url: faviconURL) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFit()
-                        } else {
-                            Image(systemName: "globe").foregroundStyle(.secondary)
-                        }
-                    }
-                } else {
-                    Image(systemName: "globe").foregroundStyle(.secondary)
+            favicon
+
+            // Pinned tabs show only the icon; close them from the context menu or with ⌘W.
+            if !isPinned {
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(4)
+                        .background(Circle().fill(Color.primary.opacity(0.10)))
                 }
+                .buttonStyle(.plain)
+                .opacity(showsClose ? 1 : 0)
+                .allowsHitTesting(showsClose)
+                .accessibilityLabel("Close Tab")
             }
-            .frame(width: 14, height: 14)
-            .clipShape(RoundedRectangle(cornerRadius: 3))
-
-            Text(title)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .font(.subheadline)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .padding(4)
-                    .background(Circle().fill(Color.primary.opacity(0.10)))
-            }
-            .buttonStyle(.plain)
-            .opacity(showsClose ? 1 : 0)
-            .allowsHitTesting(showsClose)
-            .accessibilityLabel("Close Tab")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, isPinned ? 8 : 10)
         .padding(.vertical, 6)
-        .macTabWidth()
+        .macTabWidth(isPinned: isPinned)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(background)
@@ -521,14 +698,20 @@ private struct TabChip: View {
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
+        .help(title)
     }
 }
 
 private extension View {
-    /// On macOS, give tabs a consistent width range like a native tab bar.
-    @ViewBuilder func macTabWidth() -> some View {
+    /// On macOS, give regular tabs a consistent width range like a native tab bar.
+    /// Pinned tabs keep their compact, icon-only size.
+    @ViewBuilder func macTabWidth(isPinned: Bool) -> some View {
         #if os(macOS)
-        self.frame(minWidth: 120, idealWidth: 180, maxWidth: 200)
+        if isPinned {
+            self
+        } else {
+            self.frame(minWidth: 120, idealWidth: 180, maxWidth: 200)
+        }
         #else
         self
         #endif

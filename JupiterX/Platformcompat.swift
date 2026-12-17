@@ -1,25 +1,32 @@
 //
-//  Platformcompat.swift
-//  JupiterX
-//
-//  Created by Jaiden Kumar on 2/11/26.
-//
-
-
-//
-//  Platformcompat.swift
+//  PlatformCompat.swift
 //  JupiterX
 //
 //  Small helpers so the same SwiftUI code builds on iOS and macOS.
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 #if os(macOS)
 typealias PlatformRepresentable = NSViewRepresentable
 #else
 typealias PlatformRepresentable = UIViewRepresentable
 #endif
+
+/// Copies plain text to the system pasteboard.
+func copyToPasteboard(_ text: String) {
+    #if os(macOS)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    #else
+    UIPasteboard.general.string = text
+    #endif
+}
 
 extension View {
     /// iOS: inline navigation bar title. macOS: no-op.
